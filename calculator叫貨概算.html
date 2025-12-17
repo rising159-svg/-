@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>📦 智能叫貨/活動備貨計算器</title>
+    <style>
+        /* 樣式美化 (CSS) */
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f4f7f6; margin: 0; padding: 20px; color: #333; }
+        .container { max-width: 1300px; margin: auto; background: #fff; padding: 30px; border-radius: 12px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.1); }
+        h1 { color: #007bff; text-align: center; margin-bottom: 5px; }
+        .description { text-align: center; margin-bottom: 25px; color: #666; }
+        .mode-selector { text-align: center; margin-bottom: 20px; }
+        .mode-selector button { padding: 10px 20px; margin: 0 10px; border: none; background-color: #e9ecef; color: #495057; border-radius: 5px; cursor: pointer; transition: background-color 0.3s, color 0.3s; }
+        .mode-selector button.active { background-color: #007bff; color: white; box-shadow: 0 2px 5px rgba(0, 123, 255, 0.3); }
+        .calculator-panel { border: 1px solid #ddd; padding: 20px; border-radius: 8px; }
+        .formula-text { background-color: #e2f0ff; padding: 10px; border-left: 5px solid #007bff; margin-bottom: 20px; font-weight: bold; }
+        .table-wrapper { max-height: 500px; overflow-y: auto; margin-top: 15px; border: 1px solid #ccc; }
+        #data-table { width: 100%; border-collapse: collapse; }
+        #data-table th, #data-table td { border: 1px solid #ddd; padding: 10px 8px; text-align: left; }
+        #data-table th { background-color: #f8f9fa; position: sticky; top: 0; }
+        #data-table input { width: 90%; padding: 5px; border: 1px solid #ccc; border-radius: 4px; }
+        .result-cell { font-weight: bold; }
+        .result-positive { background-color: #d4edda; color: #155724; } /* 綠色：有叫貨需求 */
+        .result-zero { background-color: #fff3cd; color: #856404; } /* 黃色：庫存充足 */
+        #add-row, #calculate-all { padding: 8px 15px; margin-right: 10px; border: none; border-radius: 5px; cursor: pointer; }
+        #add-row { background-color: #28a745; color: white; }
+        #calculate-all { background-color: #ffc107; color: #333; }
+        .note-box { margin-top: 15px; padding: 10px; border: 1px dashed #ccc; background-color: #f9f9f9; font-size: 0.9em; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>📦 智能叫貨與備貨計算中心</h1>
+        
+        <p class="description">請選擇計算模式，並在下方表格中輸入數據進行批次計算。</p>
+
+        <div class="mode-selector">
+            <button id="mode-general" class="active">一般叫貨量計算 (常規)</button>
+            <button id="mode-activity">活動預估量計算 (促銷)</button>
+        </div>
+
+        <div class="calculator-panel">
+            <h2>數據輸入區</h2>
+            <p id="formula-display" class="formula-text"></p>
+            
+            <button id="add-row">➕ 新增一列</button>
+            <button id="calculate-all">🧮 批次計算</button>
+            
+            <div class="table-wrapper">
+                <table id="data-table">
+                    <thead></thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+            
+            <div class="note-box">
+                <h4>計算結果說明：</h4>
+                <p>1. 最終叫貨量計算結果若為負值，會自動轉為 0 (表示庫存足夠，無需叫貨)。</p>
+                <p>2. **叫貨係數 (2.2~2.5) 定義：** 係數 = 2天到貨時間 + 0.2~0.5 安全庫存。</p>
+            </div>
+        </div>
+    </div>
+    
+    <script>
+        // --- 核心配置 ---
+        const MODES = { GENERAL: 'general', ACTIVITY: 'activity' };
+        let currentMode = MODES.GENERAL;
+
+        // 表格標頭配置 (已更新活動模式)
+        const HEADERS = {
+            // 一般叫貨模式 (保持不變)
+            [MODES.GENERAL]: [
+                { key: 'PRODUCT_NAME', label: '1. 產品名稱', editable: true, type: 'text' },
+                { key: 'CURRENT_STOCK', label: '2. 現有庫存', editable: true, type: 'number', step: 1 },
+                { key: 'ROLLING_AVG_SALE', label: '3. 滾動天數均銷 (7~14天)', editable: true, type: 'number', step: 'any' },
+                { key: 'ORDER_FACTOR', label: '4. 叫貨係數 (2.2~2.5)', editable: true, type: 'number', default: 2.2, step: 'any' },
+                { key: 'SUGGESTED_ORDER_QTY', label: '5. 建議叫貨量 (PCS)', editable: false, type: 'number' },
+                { key: 'ORDER_DIVISOR', label: '6. 叫貨除數', editable: true, type: 'number', default: 1, step: 'any' },
+                { key: 'FINAL_ORDER_RESULT', label: '7. 叫貨結果 (單位)', editable: false, type: 'number' }
+            ],
+            // 活動預估量模式 (已修改：移除安全庫存，新增叫貨除數)
+            [MODES.ACTIVITY]: [
+                { key: 'SKU_ID', label: '① 產品編號', editable: true, type: 'text' },
+                { key: 'CURRENT_STOCK', label: '② 現有庫存', editable: true, type: 'number', step: 1 },
+                { key: 'ACTIVITY_WEEKDAY_AVG_SALE', label: '③ 活動平日均銷', editable: true, type: 'number', step: 'any' },
+                { key: 'ACTIVITY_FRIDAY_AVG_SALE', label: '④ 活動週五均銷', editable: true, type: 'number', step: 'any' },
+                { key: 'ACTIVITY_WEEKEND_AVG_SALE', label: '⑤ 活動假日均銷', editable: true, type: 'number', step: 'any' },
+                { key: 'ACTIVITY_DAYS', label: '⑥ 活動天數', editable: true, type: 'number', step: 1 },
+                { key: 'GROWTH_FACTOR', label: '⑦ 成長係數 (1.3~2)', editable: true, type: 'number', default: 1.5, step: 'any' },
+                { key: 'ORDER_DIVISOR', label: '⑧ 叫貨除數', editable: true, type: 'number', default: 1, step: 'any' }, // <--- 修改點
+                
+                { key: 'SUGGESTED_ORDER_QTY_WEEKDAY', label: '建議預估量 (平日)', editable: false, type: 'number' },
+                { key: 'SUGGESTED_ORDER_QTY_FRIDAY', label: '建議預估量 (週五)', editable: false, type: 'number' },
+                { key: 'SUGGESTED_ORDER_QTY_WEEKEND', label: '建議預估量 (假日)', editable: false, type: 'number' }
+            ]
+        };
+
+        // 公式文字顯示 (已更新活動模式)
+        const FORMULAS = {
+            [MODES.GENERAL]: "一般叫貨量 (PCS) = (滾動天數均銷 × 叫貨係數) - 現有庫存。**最終叫貨結果** = 建議叫貨量 / 叫貨除數",
+            [MODES.ACTIVITY]: "活動預估量 (PCS) = (日均銷 × 活動天數 × 成長係數) - 現有庫存。**最終結果** = 建議預估量 / 叫貨除數 (需輸入平日/週五/假日三組均銷分別計算)" // <--- 修改點
+        };
+
+        // --- DOM 元素快取與事件綁定 ---
+        const formulaDisplay = document.getElementById('formula-display');
+        const dataTable = document.getElementById('data-table');
+        const tableBody = dataTable.querySelector('tbody');
+        const tableHead = dataTable.querySelector('thead');
+        
+        document.getElementById('mode-general').addEventListener('click', () => switchMode(MODES.GENERAL));
+        document.getElementById('mode-activity').addEventListener('click', () => switchMode(MODES.ACTIVITY));
+        document.getElementById('add-row').addEventListener('click', addRow);
+        document.getElementById('calculate-all').addEventListener('click', calculateAll);
+
+        // --- 主要邏輯函數 (calculateRow已更新活動模式) ---
+
+        function switchMode(mode) {
+            if (currentMode === mode) return;
+            currentMode = mode;
+            
+            document.getElementById('mode-general').classList.remove('active');
+            document.getElementById('mode-activity').classList.remove('active');
+            document.getElementById(`mode-${mode}`).classList.add('active');
+            
+            formulaDisplay.textContent = FORMULAS[mode];
+            generateTableHeaders();
+            tableBody.innerHTML = ''; 
+            addRow();
+        }
+
+        function generateTableHeaders() {
+            const headers = HEADERS[currentMode];
+            let headerHTML = '<tr>';
+            headers.forEach(h => {
+                headerHTML += `<th>${h.label}</th>`; 
+            });
+            headerHTML += '</tr>';
+            tableHead.innerHTML = headerHTML;
+        }
+
+        function addRow() {
+            const headers = HEADERS[currentMode];
+            const newRow = tableBody.insertRow();
+            
+            headers.forEach(h => {
+                const cell = newRow.insertCell();
+                if (h.editable) {
+                    const placeholderText = h.label.replace(/(\d+\.\s*|①|②|③|④|⑤|⑥|⑦|⑧)/g, '').replace(/ \(.*\)/g, '').trim(); 
+                    cell.innerHTML = `<input type="${h.type}" data-key="${h.key}" value="${h.default !== undefined ? h.default : ''}" step="${h.step || 'any'}" placeholder="輸入 ${placeholderText}">`;
+                } else {
+                    cell.className = 'result-cell';
+                    cell.textContent = '待計算';
+                    cell.setAttribute('data-key', h.key);
+                }
+            });
+        }
+
+        /**
+         * 執行單行計算 (核心公式邏輯)
+         */
+        function calculateRow(row) {
+            const inputs = row.querySelectorAll('input');
+            const data = {};
+            
+            inputs.forEach(input => {
+                const key = input.getAttribute('data-key');
+                data[key] = input.type === 'text' ? input.value : (parseFloat(input.value) || 0); 
+            });
+            
+            
+            if (currentMode === MODES.GENERAL) {
+                // 一般叫貨模式 (邏輯保持不變)
+                let theoryResult = (data.ROLLING_AVG_SALE * data.ORDER_FACTOR) - data.CURRENT_STOCK;
+                const suggestedQty = Math.max(0, Math.ceil(theoryResult));
+                const divisor = data.ORDER_DIVISOR > 0 ? data.ORDER_DIVISOR : 1; 
+                const finalOrderResult = Math.ceil(suggestedQty / divisor);
+                
+                const suggestedCell = row.querySelector(`[data-key="SUGGESTED_ORDER_QTY"]`);
+                if (suggestedCell) {
+                    suggestedCell.textContent = suggestedQty;
+                    suggestedCell.classList.remove('result-positive', 'result-zero');
+                    if (suggestedQty > 0) {
+                        suggestedCell.classList.add('result-positive');
+                    } else {
+                        suggestedCell.classList.add('result-zero');
+                        suggestedCell.title = theoryResult < 0 ? `庫存充足，理論結果為 ${Math.round(theoryResult)} PCS。` : '';
+                    }
+                }
+
+                const finalCell = row.querySelector(`[data-key="FINAL_ORDER_RESULT"]`);
+                if (finalCell) {
+                    finalCell.textContent = finalOrderResult;
+                    finalCell.classList.remove('result-positive', 'result-zero');
+                    if (finalOrderResult > 0) {
+                        finalCell.classList.add('result-positive');
+                    } else {
+                        finalCell.classList.add('result-zero');
+                    }
+                }
+
+            } else if (currentMode === MODES.ACTIVITY) {
+                // 活動預估模式 (計算邏輯已修改，使用叫貨除數)
+                
+                const stock = data.CURRENT_STOCK || 0;
+                const days = data.ACTIVITY_DAYS || 0;
+                const factor = data.GROWTH_FACTOR || 0;
+                const divisor = data.ORDER_DIVISOR > 0 ? data.ORDER_DIVISOR : 1; // <--- 修改點，使用叫貨除數
+                
+                // 銷售數據和結果鍵名對應
+                const salesMap = {
+                    WEEKDAY: { sale: data.ACTIVITY_WEEKDAY_AVG_SALE || 0, key: 'SUGGESTED_ORDER_QTY_WEEKDAY' },
+                    FRIDAY: { sale: data.ACTIVITY_FRIDAY_AVG_SALE || 0, key: 'SUGGESTED_ORDER_QTY_FRIDAY' },
+                    WEEKEND: { sale: data.ACTIVITY_WEEKEND_AVG_SALE || 0, key: 'SUGGESTED_ORDER_QTY_WEEKEND' }
+                };
+                
+                // 循環計算三個結果
+                for (const type in salesMap) {
+                    const dailySale = salesMap[type].sale;
+                    const resultKey = salesMap[type].key;
+                    
+                    // 步驟 1: 計算理論預估量 (PCS)
+                    // 公式: (日均銷 × 活動天數 × 成長係數) - 現有庫存
+                    const forecast = (dailySale * days * factor); 
+                    const theoryResult = forecast - stock;
+                    
+                    // 步驟 2: 處理負值並向上取整 (PCS)
+                    const suggestedQty = Math.max(0, Math.ceil(theoryResult));
+                    
+                    // 步驟 3: 應用叫貨除數並向上取整 (最終單位結果)
+                    const finalResult = Math.ceil(suggestedQty / divisor); // <--- 修改點，應用叫貨除數
+                    
+                    // 更新結果欄位 (使用 finalResult)
+                    const resultCell = row.querySelector(`[data-key="${resultKey}"]`);
+                    if (resultCell) {
+                        resultCell.textContent = finalResult;
+                        resultCell.classList.remove('result-positive', 'result-zero');
+                        if (finalResult > 0) {
+                            resultCell.classList.add('result-positive');
+                        } else {
+                            if (theoryResult < 0) {
+                                resultCell.title = `${type} 庫存充足，理論結果為 ${Math.round(theoryResult)} PCS。`;
+                            }
+                            resultCell.classList.add('result-zero');
+                        }
+                    }
+                }
+            }
+        }
+
+        function calculateAll() {
+            const rows = tableBody.querySelectorAll('tr');
+            rows.forEach(calculateRow);
+            alert(`已完成 ${rows.length} 筆資料的批次計算！`);
+        }
+
+        // --- 初始化 ---
+        document.addEventListener('DOMContentLoaded', () => {
+            switchMode(MODES.GENERAL); 
+        });
+    </script>
+</body>
+</html>
